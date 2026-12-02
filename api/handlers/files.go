@@ -221,47 +221,92 @@ func isNonZeroRange(r *http.Request) bool {
 	return !strings.HasPrefix(rng, "bytes=0-")
 }
 
+// countingResponseWriter wraps gin.ResponseWriter to track how many bytes were
+// written and whether any write error occurred, so HandleDownload can detect
+// mid-stream disconnects before consuming a download slot.
+type countingResponseWriter struct {
+	gin.ResponseWriter
+	written  int64
+	writeErr error
+}
+
+func (w *countingResponseWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.written += int64(n)
+	if err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
+	return n, err
+}
+
+func (w *countingResponseWriter) WriteString(s string) (int, error) {
+	n, err := w.ResponseWriter.WriteString(s)
+	w.written += int64(n)
+	if err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
+	return n, err
+}
+
 // HandleDownload streams the stored ciphertext and enforces server-side download
 // limits. Previews (X-Paste-Purpose: preview) and resumed Range requests do not
-// consume a download slot. When the final allowed download begins, the file is
-// immediately unlinked while the open file descriptor finishes streaming.
+// consume a download slot.
+//
+// Download slots are reserved in memory while streaming and released if the
+// transfer aborts mid-stream. Clients sending X-Paste-Ack: 1 receive an
+// X-Download-Lease header and finalize the download via POST /api/download/:id/ack
+// once the browser has received and decrypted the full file (protecting against
+// reverse-proxy buffering drops). Legacy clients without X-Paste-Ack commit as
+// soon as the server finishes streaming all bytes.
 func HandleDownload(uploadDir string, downloads *DownloadStore, limiter *UploadLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		file, filePath := resolveFile(c, uploadDir)
 		if file == nil {
 			return
 		}
-		defer file.Close()
 
 		var fileSize int64
 		if info, err := file.Stat(); err == nil {
 			fileSize = info.Size()
 		}
 
+		ackMode := c.GetHeader("X-Paste-Ack") == "1"
+		var leaseToken string
+
 		if downloads != nil {
 			isPreview := strings.EqualFold(c.GetHeader("X-Paste-Purpose"), "preview")
 			if isPreview || isNonZeroRange(c.Request) {
 				maxDownloads, remaining, ok := downloads.Peek(filePath)
 				if !ok {
+					file.Close()
 					c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 					return
 				}
 				setDownloadCountHeaders(c, maxDownloads, remaining)
+			} else if existingLease := strings.TrimSpace(c.GetHeader("X-Download-Lease")); existingLease != "" {
+				remaining, maxDownloads, ok := downloads.ReuseLease(existingLease, filePath)
+				if !ok {
+					file.Close()
+					c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+					return
+				}
+				leaseToken = existingLease
+				setDownloadCountHeaders(c, maxDownloads, remaining)
+				if ackMode {
+					c.Header("X-Download-Lease", leaseToken)
+				}
 			} else {
-				remaining, maxDownloads, exhausted, allowed := downloads.Consume(filePath)
+				var remaining, maxDownloads int
+				var allowed bool
+				leaseToken, remaining, maxDownloads, allowed = downloads.Reserve(filePath, fileSize)
 				if !allowed {
+					file.Close()
 					c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 					return
 				}
 				setDownloadCountHeaders(c, maxDownloads, remaining)
-				if exhausted {
-					// Unlink immediately so no subsequent download can start;
-					// the open file descriptor remains readable until ServeContent completes.
-					if err := os.Remove(filePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						log.Printf("Error: Failed to remove exhausted file for id=%s", c.Param("id"))
-					}
-					downloads.RemoveMeta(filePath)
-					limiter.RecordDeleted(fileSize)
+				if ackMode {
+					c.Header("X-Download-Lease", leaseToken)
 				}
 			}
 		}
@@ -269,8 +314,82 @@ func HandleDownload(uploadDir string, downloads *DownloadStore, limiter *UploadL
 		c.Header("Content-Type", "application/octet-stream")
 		c.Header("Cache-Control", "no-store")
 
+		cw := &countingResponseWriter{ResponseWriter: c.Writer}
+		c.Writer = cw
+
 		// ServeContent sets Content-Length and supports Range requests.
-		http.ServeContent(c.Writer, c.Request, "", time.Time{}, file)
+		http.ServeContent(cw, c.Request, "", time.Time{}, file)
+		file.Close()
+
+		if downloads == nil || leaseToken == "" {
+			return
+		}
+
+		status := cw.Status()
+		streamComplete := cw.writeErr == nil && c.Request.Context().Err() == nil &&
+			((status == http.StatusOK && cw.written >= fileSize) || status == http.StatusPartialContent)
+
+		if !streamComplete {
+			downloads.Release(leaseToken)
+			return
+		}
+
+		if ackMode {
+			downloads.MarkStreamComplete(leaseToken, func(fp string, sz int64) {
+				deleteExhaustedFile(fp, sz, downloads, limiter)
+			})
+			return
+		}
+
+		_, _, exhausted, fp, sz, ok := downloads.Commit(leaseToken, filePath)
+		if ok && exhausted {
+			deleteExhaustedFile(fp, sz, downloads, limiter)
+		}
+	}
+}
+
+// HandleDownloadAck commits a reserved download lease after the client has
+// received and decrypted the full file, deleting the file if no downloads remain.
+func HandleDownloadAck(uploadDir string, downloads *DownloadStore, limiter *UploadLimiter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		file, filePath := resolveFile(c, uploadDir)
+		if file == nil {
+			return
+		}
+		file.Close()
+
+		if downloads == nil {
+			c.JSON(http.StatusOK, gin.H{"deleted": false})
+			return
+		}
+
+		leaseToken := strings.TrimSpace(c.GetHeader("X-Download-Lease"))
+		if leaseToken == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing download lease"})
+			return
+		}
+
+		remaining, maxDownloads, exhausted, fp, sz, ok := downloads.Commit(leaseToken, filePath)
+		if !ok {
+			// Lease may already have been committed (e.g. grace timer elapsed or duplicate ack).
+			c.JSON(http.StatusOK, gin.H{"deleted": false, "already_committed": true})
+			return
+		}
+
+		if exhausted {
+			deleteExhaustedFile(fp, sz, downloads, limiter)
+		}
+
+		resp := gin.H{
+			"deleted":       exhausted,
+			"max_downloads": maxDownloads,
+		}
+		if maxDownloads == 0 || remaining < 0 {
+			resp["remaining"] = "unlimited"
+		} else {
+			resp["remaining"] = remaining
+		}
+		c.JSON(http.StatusOK, resp)
 	}
 }
 

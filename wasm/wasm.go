@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall/js"
 
+	"github.com/jonasbg/paste/crypto"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/hkdf"
 )
@@ -115,6 +116,7 @@ func main() {
 		"encrypt":                js.FuncOf(encrypt),
 		"generateHmacToken":      js.FuncOf(generateHmacToken),
 		"deriveFromPassphrase":   js.FuncOf(deriveFromPassphrase),
+		"generatePassphrase":     js.FuncOf(generatePassphrase),
 	})
 	<-c
 }
@@ -557,6 +559,24 @@ func decryptMetadata(_ js.Value, args []js.Value) interface{} {
 	result["contentType"] = metadata.ContentType
 	result["size"] = metadata.Size
 	return js.ValueOf(result)
+}
+
+func generatePassphrase(this js.Value, args []js.Value) interface{} {
+	numWords := 4
+	if len(args) >= 1 && args[0].Type() == js.TypeNumber {
+		numWords = args[0].Int()
+	}
+	if numWords < 4 {
+		numWords = 4
+	}
+	if numWords > 8 {
+		numWords = 8
+	}
+	passphrase, err := crypto.GeneratePassphrase(numWords)
+	if err != nil {
+		return handleError(err)
+	}
+	return js.ValueOf(passphrase)
 }
 
 func handleError(err error) interface{} {

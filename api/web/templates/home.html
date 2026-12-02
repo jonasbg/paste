@@ -1,0 +1,291 @@
+{{define "content"}}
+<div class="page-container">
+	<div class="container">
+		<div class="upload-section">
+			<h1>
+				{{call .T "home.titleBefore"}}<a href="/" id="reset-home-link">{{call .T "home.titleLink"}}</a>{{call .T "home.titleAfter"}}
+			</h1>
+			<p class="description">{{call .T "home.description"}}</p>
+
+			<input type="file" id="file-input" class="file-input" />
+
+			<!-- Upload area (hidden once a passphrase resolves to a file) -->
+			<div id="upload-area">
+				<!-- Drop zone (idle state) -->
+				<div
+					id="drop-zone"
+					class="drop-zone"
+					role="button"
+					tabindex="0"
+					aria-label="{{call .T "upload.dropzoneAria"}}"
+				>
+					<div class="drop-icon" aria-hidden="true">
+						<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+							<polyline points="17 8 12 3 7 8" />
+							<line x1="12" y1="3" x2="12" y2="15" />
+						</svg>
+					</div>
+					<p class="drop-primary">{{call .T "upload.dropPrimary"}}</p>
+					<p class="drop-secondary">{{call .T "upload.maxFileSize" "size" .Config.MaxFileSize}}</p>
+
+					<div id="paste-affordance" class="paste-affordance" hidden>
+						<button type="button" id="paste-affordance-btn" class="paste-affordance-btn">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<rect x="9" y="2" width="6" height="4" rx="1" />
+								<path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2" />
+							</svg>
+							<span id="paste-affordance-label">{{call .T "paste.idle"}}</span>
+						</button>
+					</div>
+				</div>
+
+				<!-- Validation error -->
+				<div id="file-size-error" class="error-banner" hidden></div>
+
+				<!-- Selected file card -->
+				<div id="selected-file-card" class="selected-card" hidden>
+					<div class="file-row">
+						<div class="col-icon" aria-hidden="true">
+							<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+								<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+								<polyline points="13 2 13 9 20 9" />
+							</svg>
+						</div>
+						<div class="col-info">
+							<div id="selected-file-name" class="file-name"></div>
+							<div id="selected-file-size" class="file-meta"></div>
+						</div>
+						<div class="selected-actions">
+							<button type="button" id="remove-file-btn" class="btn-icon" aria-label="{{call .T "upload.removeFile"}}" title="{{call .T "upload.removeFile"}}">
+								<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<line x1="18" y1="6" x2="6" y2="18" />
+									<line x1="6" y1="6" x2="18" y2="18" />
+								</svg>
+							</button>
+						</div>
+					</div>
+
+					<div class="download-limit-row">
+						<span class="limit-label">{{call .T "upload.downloadsAllowed"}}</span>
+						<div class="limit-pills" id="download-limit-pills">
+							<button type="button" class="pill-btn active" data-limit="1">1</button>
+							<button type="button" class="pill-btn" data-limit="3">3</button>
+							<button type="button" class="pill-btn" data-limit="5">5</button>
+							<button type="button" class="pill-btn" data-limit="10">10</button>
+							<button type="button" class="pill-btn" data-limit="0">{{call .T "upload.unlimited"}}</button>
+							<button type="button" class="pill-btn" id="custom-limit-btn">{{call .T "upload.custom"}}</button>
+							<input
+								type="number"
+								id="custom-limit-input"
+								class="custom-limit-input"
+								min="1"
+								max="{{.Config.MaxDownloadsLimit}}"
+								value="2"
+								hidden
+							/>
+						</div>
+					</div>
+
+					<div class="upload-submit-row">
+						<button type="button" id="upload-btn" class="button button-primary">{{call .T "upload.uploadNow"}}</button>
+					</div>
+				</div>
+
+				<!-- Upload progress card (uploading / shared) -->
+				<div id="upload-progress-card" class="upload-row" hidden>
+					<div class="col-icon" aria-hidden="true">
+						<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+							<polyline points="13 2 13 9 20 9" />
+						</svg>
+					</div>
+					<div class="col-info">
+						<div id="upload-progress-name" class="file-name"></div>
+						<div class="file-meta">
+							<div class="meta-left">
+								<span id="upload-progress-size" class="size"></span>
+								<span id="upload-progress-eta-dot" class="dot" hidden>·</span>
+								<span id="upload-progress-eta" class="eta" hidden></span>
+							</div>
+							<span id="upload-progress-pct" class="pct">0%</span>
+						</div>
+						<div class="progress-track">
+							<div id="upload-progress-fill" class="progress-fill"></div>
+						</div>
+					</div>
+					<div class="col-action">
+						<div id="upload-spinner" class="spinner" aria-label="{{call .T "service.uploading"}}"></div>
+						<div id="upload-checkmark" class="checkmark" hidden>
+							<svg fill="currentColor" width="28" height="28" viewBox="-2.4 -2.4 28.80 28.80" aria-hidden="true">
+								<path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm4.3 7.61l-4.57 6a1 1 0 0 1-.79.39 1 1 0 0 1-.79-.38l-2.44-3.11a1 1 0 0 1 1.58-1.23l1.63 2.08 3.78-5a1 1 0 1 1 1.6 1.22z"/>
+							</svg>
+						</div>
+					</div>
+				</div>
+
+				<!-- Upload error -->
+				<div id="upload-error-card" class="error-banner" hidden>
+					<span id="upload-error-text"></span>
+					<button type="button" id="upload-retry-btn" class="button button-small">{{call .T "common.retry"}}</button>
+				</div>
+
+				<!-- Share result panel -->
+				<div id="share-panel" class="share-shell" hidden>
+					<div class="share-container">
+						<div class="share-block">
+							<div class="block-header">
+								<h3>{{call .T "share.viaCode"}}</h3>
+								<span class="badge badge-easy">{{call .T "share.easierBadge"}}</span>
+								<span id="share-downloads-badge" class="badge badge-downloads"></span>
+							</div>
+							<p class="hint">{{call .T "share.codeHint"}}</p>
+
+							<div class="share-with-qr">
+								<div class="share-fields">
+									<div class="field-row">
+										<label class="field-label" for="share-passphrase-link">{{call .T "share.link"}}</label>
+										<div class="input-group">
+											<input id="share-passphrase-link" type="text" class="url-field" readonly />
+											<button type="button" class="button copy-btn" data-copy-target="share-passphrase-link" data-copy-label="share.link">{{call .T "common.copy"}}</button>
+										</div>
+									</div>
+
+									<div class="field-row">
+										<label class="field-label" for="share-passphrase-code">{{call .T "share.codeOnly"}}</label>
+										<div class="input-group">
+											<input id="share-passphrase-code" type="text" class="url-field" readonly />
+											<button type="button" class="button copy-btn" data-copy-target="share-passphrase-code" data-copy-label="share.labelCode">{{call .T "common.copy"}}</button>
+										</div>
+									</div>
+								</div>
+
+								<div id="share-qr" class="share-qr"></div>
+							</div>
+						</div>
+
+						<div class="horizontal-separator"><span>{{call .T "common.or"}}</span></div>
+
+						<div class="share-block">
+							<div class="block-header">
+								<h3>{{call .T "share.viaSecureLink"}}</h3>
+								<span class="badge badge-secure">{{call .T "share.higherSecurityBadge"}}</span>
+							</div>
+							<p class="hint">{{call .T "share.secureHint"}}</p>
+
+							<div class="field-row">
+								<label class="field-label" for="share-secure-url">{{call .T "share.completeLink"}}</label>
+								<div class="input-group">
+									<input id="share-secure-url" type="text" class="url-field" readonly />
+									<button type="button" class="button copy-btn" data-copy-target="share-secure-url" data-copy-label="share.link">{{call .T "common.copy"}}</button>
+								</div>
+							</div>
+
+							<hr class="field-divider" />
+
+							<div class="field-row">
+								<label class="field-label" for="share-secure-base">{{call .T "share.webAddress"}}</label>
+								<div class="input-group">
+									<input id="share-secure-base" type="text" class="url-field" readonly />
+									<button type="button" class="button copy-btn" data-copy-target="share-secure-base" data-copy-label="share.webAddress">{{call .T "common.copy"}}</button>
+								</div>
+							</div>
+
+							<div class="field-row">
+								<label class="field-label" for="share-secure-key">{{call .T "share.key"}}</label>
+								<div class="input-group">
+									<input id="share-secure-key" type="text" class="url-field" readonly />
+									<button type="button" class="button copy-btn" data-copy-target="share-secure-key" data-copy-label="share.key">{{call .T "common.copy"}}</button>
+								</div>
+							</div>
+						</div>
+
+						<div id="copy-toast" class="copy-toast" hidden></div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Passphrase retrieve panel -->
+			<div id="passphrase-panel" class="passphrase-panel">
+				<div id="passphrase-separator" class="horizontal-separator"><span>{{call .T "common.or"}}</span></div>
+
+				<form id="passphrase-form" class="copy-section">
+					<p class="hint">{{call .T "passphrase.hint"}}</p>
+					<p id="passphrase-error" class="passphrase-error" hidden></p>
+					<div class="input-group">
+						<input
+							type="text"
+							id="passphrase-input"
+							class="url-field"
+							placeholder="{{call .T "passphrase.placeholder"}}"
+							autocomplete="off"
+							autocapitalize="off"
+							spellcheck="false"
+						/>
+						<button type="submit" id="passphrase-submit" class="button">{{call .T "passphrase.findFile"}}</button>
+					</div>
+				</form>
+
+				<div id="retrieve-loading" class="loading-box" hidden>
+					<div class="spinner"></div>
+					<span>{{call .T "loading.fetchingInfo"}}</span>
+				</div>
+
+				<div id="retrieve-unavailable" class="error-banner" hidden></div>
+
+				<!-- Retrieved file card (shared structure with Download page) -->
+				<div id="retrieve-file-view" hidden>
+					<div class="file-row download-card">
+						<div class="col-icon" aria-hidden="true">
+							<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+								<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+								<polyline points="13 2 13 9 20 9" />
+							</svg>
+						</div>
+						<div class="col-info">
+							<div id="retrieve-file-name" class="file-name"></div>
+							<div class="file-meta">
+								<div class="meta-left">
+									<span id="retrieve-file-size" class="size"></span>
+									<span id="retrieve-remaining-badge" class="badge badge-downloads" hidden></span>
+									<span id="retrieve-eta-dot" class="dot" hidden>·</span>
+									<span id="retrieve-eta" class="eta" hidden></span>
+								</div>
+								<span id="retrieve-pct" class="pct" hidden>0%</span>
+							</div>
+							<div id="retrieve-progress-track" class="progress-track" hidden>
+								<div id="retrieve-progress-fill" class="progress-fill"></div>
+							</div>
+							<p id="retrieve-status-msg" class="status-msg" hidden></p>
+						</div>
+						<div class="col-action-btn">
+							<button type="button" id="retrieve-download-btn" class="button">{{call .T "common.download"}}</button>
+						</div>
+					</div>
+
+					<div id="retrieve-error" class="error-banner" hidden></div>
+
+					<!-- Preview card -->
+					<div id="retrieve-preview-card" class="preview-card" hidden>
+						<div class="preview-header">
+							<span id="retrieve-preview-title" class="preview-title">{{call .T "preview.title"}}</span>
+							<button type="button" id="retrieve-preview-copy" class="button button-small" hidden>{{call .T "common.copy"}}</button>
+						</div>
+						<div id="retrieve-preview-body" class="preview-body"></div>
+						<p id="retrieve-preview-truncated" class="preview-truncated" hidden>{{call .T "preview.truncated"}}</p>
+					</div>
+
+					<!-- QR card -->
+					<div id="retrieve-qr-card" class="qr-download-card" hidden>
+						<div id="retrieve-qr-svg" class="qr-box"></div>
+						<div class="qr-copy">
+							<h3>{{call .T "download.qrTitle"}}</h3>
+							<p>{{call .T "download.qrSubtitle"}}</p>
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+</div>
+{{end}}

@@ -136,6 +136,7 @@ func newTestServer(t *testing.T) (*httptest.Server, string) {
 	downloads := NewDownloadStore()
 	r.GET("/api/ws/upload", HandleWSUpload(dir, nil, limiter, downloads))
 	r.GET("/api/download/:id", HandleDownload(dir, downloads, limiter))
+	r.POST("/api/download/:id/ack", HandleDownloadAck(dir, downloads, limiter))
 	r.GET("/api/metadata/:id", HandleMetadata(dir, downloads))
 	r.DELETE("/api/delete/:id", HandleDelete(dir, downloads, limiter))
 	srv := httptest.NewServer(r)
@@ -388,5 +389,83 @@ func TestUploadLimiterZeroMeansUnlimited(t *testing.T) {
 		if u, reason := l.Begin("1.2.3.4", 0); u == nil {
 			t.Fatalf("upload %d rejected with limit disabled: %s", i, reason)
 		}
+	}
+}
+
+func TestDownloadAckAndLeaseRetry(t *testing.T) {
+	srv, _ := newTestServer(t)
+	token := strings.Repeat("A", 43)
+	chunk := []byte(strings.Repeat("x", 64))
+	maxDl := 1
+
+	m := uploadWithDownloads(t, srv, "", token, &maxDl, metadataHeader(20), chunk)
+	if m["type"] != "complete" {
+		t.Fatalf("upload failed: %v", m)
+	}
+	id := m["id"].(string)
+
+	// 1. Ack-mode download reserves a lease and keeps file on disk until ack.
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/download/"+id, nil)
+	req.Header.Set("X-HMAC-Token", token)
+	req.Header.Set("X-Paste-Ack", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	lease := resp.Header.Get("X-Download-Lease")
+	if resp.StatusCode != 200 || lease == "" {
+		t.Fatalf("expected 200 with lease, got status=%d lease=%q", resp.StatusCode, lease)
+	}
+
+	// 2. Another download without the lease is blocked while the single slot is reserved.
+	req2, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/download/"+id, nil)
+	req2.Header.Set("X-HMAC-Token", token)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("concurrent download without lease: status=%d, want 403", resp2.StatusCode)
+	}
+
+	// 3. Retrying with the same lease succeeds (e.g. proxy-buffered drop recovery).
+	reqRetry, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/download/"+id, nil)
+	reqRetry.Header.Set("X-HMAC-Token", token)
+	reqRetry.Header.Set("X-Paste-Ack", "1")
+	reqRetry.Header.Set("X-Download-Lease", lease)
+	respRetry, err := http.DefaultClient.Do(reqRetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRetry.Body.Close()
+	if respRetry.StatusCode != 200 {
+		t.Fatalf("lease retry: status=%d, want 200", respRetry.StatusCode)
+	}
+
+	// 4. Explicit ack commits the slot and deletes the file.
+	ackReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/download/"+id+"/ack", nil)
+	ackReq.Header.Set("X-HMAC-Token", token)
+	ackReq.Header.Set("X-Download-Lease", lease)
+	ackResp, err := http.DefaultClient.Do(ackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackResp.Body.Close()
+	if ackResp.StatusCode != 200 {
+		t.Fatalf("ack: status=%d, want 200", ackResp.StatusCode)
+	}
+
+	// 5. After ack, the file is deleted and subsequent downloads fail.
+	reqAfter, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/download/"+id, nil)
+	reqAfter.Header.Set("X-HMAC-Token", token)
+	respAfter, err := http.DefaultClient.Do(reqAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respAfter.Body.Close()
+	if respAfter.StatusCode != http.StatusForbidden {
+		t.Fatalf("post-ack download: status=%d, want 403", respAfter.StatusCode)
 	}
 }
