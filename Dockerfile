@@ -5,55 +5,31 @@
 FROM tinygo/tinygo:0.43.0 AS wasm-builder
 USER root
 
-WORKDIR /wasm
-COPY wasm/ .
+WORKDIR /src
+COPY crypto/ ./crypto/
+COPY wasm/ ./wasm/
 
+WORKDIR /src/wasm
 # -opt=2 optimises for speed (~50% faster AES-GCM than the default -opt=z);
 # -panic=trap drops panic-message code, which offsets most of the size cost.
 # The module never panics on bad input (errors are returned to JS).
 RUN tinygo build -o encryption.wasm -target wasm -no-debug -opt=2 -panic=trap wasm.go
-
 RUN cp /usr/local/tinygo/targets/wasm_exec.js .
 
-# Stage 2: Build the SvelteKit frontend with Bun
-FROM node:24.22.0-alpine AS frontend-builder
-WORKDIR /app/frontend
-
-# Copy package.json and bun.lockb (if you're using Bun's lockfile)
-COPY web/package*.json ./
-
-# Install dependencies with clean npm cache and production only
-RUN npm install --include=dev
-
-# Copy the rest of the frontend code
-COPY web .
-
-# Build the SvelteKit app
-RUN NODE_ENV=production npm run build
-
-# Stage 3: Build the Go backend
+# Stage 2: Build the Go backend (embeds HTML templates; no Node.js/Svelte stage needed)
 FROM golang:1.27.3-alpine AS backend-builder
 
-# Docker buildx automatically provides these
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT
 
 WORKDIR /app/backend
 
-# Copy go mod and sum files
 COPY api/go.mod api/go.sum ./
-
-# Download dependencies with verify
 RUN go mod download && go mod verify
 
-# Copy the source from the current directory to the working Directory inside the container
 COPY api .
 
-# Build minimal binary with aggressive optimizations
-# -trimpath: remove file system paths from binary
-# -ldflags '-w -s': strip debug info and symbol table
-# -tags netgo,osusergo: pure Go implementations of net and os/user
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -a \
     -trimpath \
     -ldflags='-w -s -extldflags "-static"' \
@@ -64,7 +40,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -
 # image has no mkdir, and a root-owned /uploads is not writable by user 101.
 RUN mkdir -p /out/uploads
 
-# Stage 4: Final stage
+# Stage 3: Final stage
 FROM scratch
 
 ENV GIN_MODE=release
@@ -75,31 +51,23 @@ ENV MAX_FILE_SIZE=2GB
 ENV ID_SIZE=128
 ENV KEY_SIZE=256
 
-# Copy SSL certificates for HTTPS support
 COPY --from=backend-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
-# Copy the binary and web files as user 101
 COPY --from=backend-builder --chown=101:101 /app/backend/paste /paste
 COPY --from=backend-builder --chown=101:101 /out/uploads /uploads
-COPY --from=frontend-builder --chown=101:101 /app/frontend/build /web
-COPY --from=wasm-builder --chown=101:101 /wasm/encryption.wasm /web/encryption.wasm
-COPY --from=wasm-builder --chown=101:101 /wasm/wasm_exec.js /web/wasm_exec.js
+COPY --chown=101:101 web/static /web
+COPY --from=wasm-builder --chown=101:101 /src/wasm/encryption.wasm /web/encryption.wasm
+COPY --from=wasm-builder --chown=101:101 /src/wasm/wasm_exec.js /web/wasm_exec.js
 
-# Define any necessary volumes
 VOLUME ["/uploads"]
 
-# Set user 101
 USER 101
 
-# Expose port 8080
 EXPOSE 8080
 
-# Run with explicit entrypoint and cmd
 ENTRYPOINT ["/paste"]
 CMD []
 
-# Build provenance (populated by CI build-args: GIT_COMMIT/GIT_BRANCH/BUILD_DATE/VERSION).
-# Kept last so per-build values don't invalidate the cache of the steps above.
 ARG GIT_COMMIT
 ARG GIT_BRANCH
 ARG BUILD_DATE

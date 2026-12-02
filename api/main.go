@@ -18,6 +18,7 @@ import (
 	"github.com/jonasbg/paste/m/v2/middleware"
 	"github.com/jonasbg/paste/m/v2/telemetry"
 	"github.com/jonasbg/paste/m/v2/utils"
+	"github.com/jonasbg/paste/m/v2/web"
 	"golang.org/x/time/rate"
 )
 
@@ -82,6 +83,7 @@ func main() {
 		api.GET("/config", handlers.GetConfig())
 		api.GET("/metadata/:id", handlers.HandleMetadata(uploadDir, downloadStore))
 		api.GET("/download/:id", handlers.HandleDownload(uploadDir, downloadStore, uploadLimiter))
+		api.POST("/download/:id/ack", handlers.HandleDownloadAck(uploadDir, downloadStore, uploadLimiter))
 		api.DELETE("/delete/:id", handlers.HandleDelete(uploadDir, downloadStore, uploadLimiter))
 
 		api.GET("/ws/upload",
@@ -107,22 +109,26 @@ func main() {
 		}
 	}
 
-	spaDirectory := utils.GetEnv("WEB_DIR", "../web")
-	spaDirectory = filepath.Clean(spaDirectory)
+	webDirectory := utils.GetEnv("WEB_DIR", "../web/static")
+	webDirectory = filepath.Clean(webDirectory)
 
-	if _, err := os.Stat(spaDirectory); os.IsNotExist(err) {
-		log.Fatalf("Static files directory does not exist: %s", spaDirectory)
+	if _, err := os.Stat(webDirectory); os.IsNotExist(err) {
+		log.Fatalf("Static files directory does not exist: %s", webDirectory)
 	}
 
-	r.Use(middleware.CacheHeaders(spaDirectory))
+	r.Use(middleware.CacheHeaders(webDirectory))
 
 	// Explicit WASM MIME type for /encryption.wasm
 	r.GET("/encryption.wasm", func(c *gin.Context) {
 		c.Header("Content-Type", "application/wasm")
-		c.FileFromFS("encryption.wasm", gin.Dir(spaDirectory, false))
+		c.FileFromFS("encryption.wasm", gin.Dir(webDirectory, false))
 	})
 
-	r.Use(middleware.Middleware("/", spaDirectory))
+	renderer, err := web.NewRenderer(webDirectory)
+	if err != nil {
+		log.Fatalf("Failed to initialize HTML templates: %v", err)
+	}
+	r.Use(renderer.Middleware())
 
 	cleanup.StartFileCleanup(uploadDir, uploadLimiter.SyncStoredBytes)
 
@@ -157,7 +163,7 @@ func main() {
 		log.Println("Server shutdown complete")
 	}()
 
-	log.Printf("Starting server on %s with upload directory: %s (web: %s)", addr, uploadDir, spaDirectory)
+	log.Printf("Starting server on %s with upload directory: %s (web: %s)", addr, uploadDir, webDirectory)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server failed: %v", err)
 	}

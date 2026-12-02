@@ -1,0 +1,92 @@
+{{define "content"}}
+<div class="page-container">
+	<div class="container">
+		<div class="download-section">
+			<h1>
+				<a href="/">{{call .T "dl.titleLink"}}</a>{{call .T "dl.titleAfter"}}
+			</h1>
+			<p class="description">{{call .T "dl.description"}}</p>
+
+			<!-- Loading state -->
+			<div id="dl-loading" class="loading-box">
+				<div class="spinner"></div>
+				<span id="dl-loading-text">{{call .T "loading.fetchingInfo"}}</span>
+			</div>
+
+			<!-- Manual key entry state -->
+			<form id="dl-key-form" class="copy-section" hidden>
+				<h2 class="section-subtitle">{{call .T "key.requiredTitle"}}</h2>
+				<p class="hint">{{call .T "key.hint"}}</p>
+				<p id="dl-key-error" class="passphrase-error" hidden></p>
+				<div class="input-group">
+					<input
+						type="text"
+						id="dl-key-input"
+						class="url-field"
+						placeholder="{{call .T "key.placeholder"}}"
+						autocomplete="off"
+						autocapitalize="off"
+						spellcheck="false"
+					/>
+					<button type="submit" class="button">{{call .T "key.decrypt"}}</button>
+				</div>
+			</form>
+
+			<!-- Unavailable / fatal error -->
+			<div id="dl-unavailable" class="error-banner" hidden></div>
+
+			<!-- File ready / downloading / downloaded -->
+			<div id="dl-file-view" hidden>
+				<div class="file-row download-card">
+					<div class="col-icon" aria-hidden="true">
+						<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+							<polyline points="13 2 13 9 20 9" />
+						</svg>
+					</div>
+					<div class="col-info">
+						<div id="dl-file-name" class="file-name"></div>
+						<div class="file-meta">
+							<div class="meta-left">
+								<span id="dl-file-size" class="size"></span>
+								<span id="dl-remaining-badge" class="badge badge-downloads" hidden></span>
+								<span id="dl-eta-dot" class="dot" hidden>·</span>
+								<span id="dl-eta" class="eta" hidden></span>
+							</div>
+							<span id="dl-pct" class="pct" hidden>0%</span>
+						</div>
+						<div id="dl-progress-track" class="progress-track" hidden>
+							<div id="dl-progress-fill" class="progress-fill"></div>
+						</div>
+						<p id="dl-status-msg" class="status-msg" hidden></p>
+					</div>
+					<div class="col-action-btn">
+						<button type="button" id="dl-download-btn" class="button">{{call .T "common.download"}}</button>
+					</div>
+				</div>
+
+				<div id="dl-error" class="error-banner" hidden></div>
+
+				<!-- Preview card -->
+				<div id="dl-preview-card" class="preview-card" hidden>
+					<div class="preview-header">
+						<span id="dl-preview-title" class="preview-title">{{call .T "preview.title"}}</span>
+						<button type="button" id="dl-preview-copy" class="button button-small" hidden>{{call .T "common.copy"}}</button>
+					</div>
+					<div id="dl-preview-body" class="preview-body"></div>
+					<p id="dl-preview-truncated" class="preview-truncated" hidden>{{call .T "preview.truncated"}}</p>
+				</div>
+
+				<!-- QR card -->
+				<div id="dl-qr-card" class="qr-download-card" hidden>
+					<div id="dl-qr-svg" class="qr-box"></div>
+					<div class="qr-copy">
+						<h3>{{call .T "download.qrTitle"}}</h3>
+						<p>{{call .T "download.qrSubtitle"}}</p>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+</div>
+{{end}}
