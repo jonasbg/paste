@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -40,44 +42,28 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-buildx-
 
-      - name: Docker Metadata action
-        uses: docker/metadata-action@v4.3.0
+      - name: Generate Docker tags
+        uses: docker/metadata-action@v5
         id: meta
-        env:
-          # On pull_request builds, label revision with the PR head commit rather
-          # than GitHub's ephemeral merge commit.
-          DOCKER_METADATA_PR_HEAD_SHA: "true"
         with:
           images: ${{ vars.REGISTRY }}/${{ github.repository }}
           tags: |
             type=ref,event=branch
             type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'main') }}
             type=raw,value=dev,enable=${{ github.ref != format('refs/heads/{0}', 'main') }}
-          labels: |
-            org.opencontainers.image.title=paste
-            org.opencontainers.image.description=Zero-knowledge file sharing server with client-side encryption
-            org.opencontainers.image.vendor=jonasbg
-            org.opencontainers.image.url=https://github.com/jonasbg/paste
-            org.opencontainers.image.documentation=https://github.com/jonasbg/paste
 
-      # metadata-action always emits licenses= (empty, as the repo has no
-      # licence on GitHub) and cannot be told not to; drop empty-valued labels
-      # so the image does not carry a blank licenses label.
-      - name: Drop empty labels
-        id: labels
+      - name: Get image revision, version, and build date
+        id: image-metadata
         env:
-          LABELS: ${{ steps.meta.outputs.labels }}
+          # Use the same revision for the version and revision labels, including on PRs.
+          GIT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          delim="EOF_$(openssl rand -hex 8)"
+          version=$(git describe --tags --always "$GIT_COMMIT")
           {
-            echo "labels<<$delim"
-            printf '%s\n' "$LABELS" | grep -v '=$' || true
-            echo "$delim"
+            echo "revision=$GIT_COMMIT"
+            echo "version=$version"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Get build date (UTC, RFC 3339)
-        id: build-date
-        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       # Login to GitHub Container Registry. Runs on main/manual dispatch and on
       # same-repo PRs (which can push the :dev tag). Fork PRs have no registry
@@ -101,12 +87,11 @@ jobs:
           # Fork PRs can't authenticate to the registry, so those stay build-only.
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.labels.outputs.labels }}
           build-args: |
-            GIT_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
+            GIT_COMMIT=${{ steps.image-metadata.outputs.revision }}
             GIT_BRANCH=${{ github.head_ref || github.ref_name }}
-            BUILD_DATE=${{ steps.build-date.outputs.date }}
-            VERSION=${{ steps.meta.outputs.version }}
+            BUILD_DATE=${{ steps.image-metadata.outputs.date }}
+            VERSION=${{ steps.image-metadata.outputs.version }}
           cache-from: type=local,src=/tmp/.buildx-cache
           cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
 
